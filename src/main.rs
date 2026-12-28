@@ -7,7 +7,7 @@ use pet::{Act, Pet, Rng, Win, World};
 use std::{cell::RefCell, mem::{size_of, zeroed}, ptr::{null, null_mut}, time::Instant};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*,
     System::{LibraryLoader::GetModuleHandleW, ProcessStatus::EmptyWorkingSet, Registry::*, Threading::*},
-    UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*}};
+    UI::{HiDpi::*, Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_LBUTTON, VK_RBUTTON}, Shell::*, WindowsAndMessaging::*}};
 
 const TITLES: [&str; 4] = ["Sayori", "Natsuki", "Yuri", "Monika"];
 const SIZES: [u32; 4] = [120, 170, 210, 250];
@@ -28,7 +28,19 @@ const ID_EXIT: usize = 999;
 const ID_APP: usize = 1000;
 struct Body { hwnd: isize, dc: HDC, bmp: HBITMAP, old: HGDIOBJ, bits: *mut u8, fr: sprite::Frames, pet: Pet, shown: (usize, bool), pos: (i32, i32) }
 
+/// Натиснута мишка на чібі. off: відстань від курсора до ніг.
+struct Grab { hwnd: isize, start: POINT, off: (f32, f32), moved: bool }
+
+fn cursor() -> POINT { let mut p = POINT { x: 0, y: 0 }; unsafe { GetCursorPos(&mut p); } p }
+
+/// Де був курсор у момент натискання (навіть якщо повідомлення оброблено пізніше).
+fn pressed_at() -> POINT { let v = unsafe { GetMessagePos() }; POINT { x: v as u16 as i16 as i32, y: (v >> 16) as u16 as i16 as i32 } }
+
+/// Кнопки можуть бути помінені місцями, тому перевіряємо обидві.
+fn button_down() -> bool { unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 || GetAsyncKeyState(VK_RBUTTON as i32) < 0 } }
+
 struct App {
+    grab: Option<Grab>,
     cfg: Config, main: isize, icon: HICON, bodies: Vec<Body>, scan: desktop::Scan, world: World, rng: Rng,
     last: Instant, scan_at: Option<Instant>, sleeping: bool, period: u32, menu_apps: Vec<String>, taskbar_msg: u32, scale: f32,
 }
@@ -128,6 +140,7 @@ impl App {
         self.sleep(full || self.cfg.hide_maximized && self.scan.maximized);
         let a = desktop::work_area();
         if a.right > a.left { (self.world.l, self.world.t, self.world.r, self.world.b) = (a.left as f32, a.top as f32, a.right as f32, a.bottom as f32); }
+        (self.world.vl, self.world.vr) = desktop::sides();
         self.world.mode = self.cfg.mode;
         if self.sleeping { return; }
         if was { // щойно прокинулись: вікна чібі створено наново
@@ -140,6 +153,7 @@ impl App {
                 r: i.r.right as f32, b: i.r.bottom as f32, platform: i.platform }));
         }
         for b in &self.bodies {
+            if matches!(b.pet.act, Act::Drag | Act::Exit { .. }) { continue; }
             if self.cfg.mode == Mode::Desktop { desktop::order_desktop(b.hwnd, &self.scan) } else { desktop::order_panel(b.hwnd, b.body_rect(), &self.scan) }
         }
     }
@@ -152,6 +166,10 @@ impl App {
             self.rescan();
             self.scan_at = Some(now);
         }
+        // Запобіжник: якщо кнопку вже відпущено, а повідомлення загубилося, чібі не лишається «в руці».
+        if self.grab.is_some() && !button_down() { self.drop_pet(); }
+        let held = self.grab.as_ref().map(|g| g.hwnd);
+        for b in &mut self.bodies { if b.pet.act == Act::Drag && Some(b.hwnd) != held { b.pet.release(0.0, &self.world); } }
         let (mut busy, mut walking) = (false, false);
         // Вікна, на яких стоять чібі, відстежуємо щокадру, щоб їхати разом із ними.
         for b in &self.bodies {
@@ -170,7 +188,43 @@ impl App {
             // Спокійній ходьбі досить ~30 кадрів/с, стрибкам і бігу потрібно ~60.
             match b.pet.act { Act::Idle { .. } => {}, Act::Walk { run, .. } if run < 1.5 => walking = true, _ => busy = true }
         }
+        // Вимикаємо персонажа лише тоді, коли його вже зовсім не видно.
+        let (w, cfg) = (&self.world, &mut self.cfg);
+        let before = self.bodies.len();
+        self.bodies.retain(|b| { let gone = b.pet.gone(b.fr.ax, w); if gone { cfg.chars[b.pet.ch] = false; } !gone });
+        if self.bodies.len() != before { self.cfg.save(); }
         self.timer(if self.sleeping { 700 } else if self.bodies.is_empty() { 500 } else if busy { 15 } else if walking { 30 } else { 50 });
+    }
+
+    fn press(&mut self, h: isize) {
+        self.drop_pet(); // попереднє перетягування могло не завершитися
+        self.grab = Some(Grab { hwnd: h, start: pressed_at(), off: (0.0, 0.0), moved: false });
+    }
+    fn drag(&mut self) {
+        let c = cursor();
+        let Some(g) = &mut self.grab else { return };
+        let Some(b) = self.bodies.iter_mut().find(|b| b.hwnd == g.hwnd) else { self.grab = None; return };
+        if !g.moved {
+            if ((c.x - g.start.x) as f32).hypot((c.y - g.start.y) as f32) < 6.0 * self.scale { return; }
+            g.moved = true;
+            b.pet.grab();
+            g.off = (b.pet.x - g.start.x as f32, b.pet.y - g.start.y as f32);
+            desktop::raise(b.hwnd);
+        }
+        (b.pet.x, b.pet.y) = (c.x as f32 + g.off.0, c.y as f32 + g.off.1);
+        b.draw();
+    }
+    /// Відпустили: без руху це клік (стрибок), після руху чібі падає, лишається або виїжджає за край.
+    fn drop_pet(&mut self) {
+        let Some(g) = self.grab.take() else { return };
+        let Some(b) = self.bodies.iter_mut().find(|b| b.hwnd == g.hwnd) else { return };
+        if g.moved {
+            let x = cursor().x as f32;
+            let edge = if x <= self.world.vl + 2.0 { -1.0 } else if x >= self.world.vr - 3.0 { 1.0 } else { 0.0 };
+            b.pet.release(edge, &self.world);
+            self.scan_at = None;
+        } else { b.pet.jump(); }
+        self.timer(15);
     }
 
     fn timer(&mut self, ms: u32) {
@@ -275,9 +329,13 @@ unsafe extern "system" fn pet_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
     match m {
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_LBUTTONDOWN => {
-            with(|a| { if let Some(b) = a.bodies.iter_mut().find(|b| b.hwnd == h as isize) { b.pet.jump(); } a.timer(15); });
+            with(|a| a.press(h as isize));
+            SetCapture(h);
             0
         }
+        WM_MOUSEMOVE => { if w & 1 != 0 { with(|a| a.drag()); } 0 }
+        WM_LBUTTONUP => { with(|a| { a.drag(); a.drop_pet(); }); ReleaseCapture(); 0 }
+        WM_CAPTURECHANGED => { with(|a| a.drop_pet()); 0 }
         _ => DefWindowProcW(h, m, w, l),
     }
 }
@@ -344,8 +402,8 @@ fn main() {
         let cfg = Config::load();
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
         let app = App {
-            world: World { mode: cfg.mode, l: a.left as f32, t: a.top as f32, r: a.right as f32, b: a.bottom as f32, wins: vec![] },
-            cfg, main: main as isize, icon, bodies: vec![], scan: Default::default(), rng: Rng(seed), last: Instant::now(), scan_at: None,
+            world: World { mode: cfg.mode, vl: desktop::sides().0, vr: desktop::sides().1, l: a.left as f32, t: a.top as f32, r: a.right as f32, b: a.bottom as f32, wins: vec![] },
+            grab: None, cfg, main: main as isize, icon, bodies: vec![], scan: Default::default(), rng: Rng(seed), last: Instant::now(), scan_at: None,
             sleeping: false, period: 0, menu_apps: vec![], taskbar_msg: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             scale: GetDpiForSystem() as f32 / 96.0,
         };

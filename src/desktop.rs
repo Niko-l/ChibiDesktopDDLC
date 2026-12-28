@@ -117,6 +117,12 @@ pub fn work_area() -> RECT {
     }
 }
 
+/// Лівий і правий край усіх моніторів разом.
+pub fn sides() -> (f32, f32) {
+    unsafe { let l = GetSystemMetrics(SM_XVIRTUALSCREEN); (l as f32, (l + GetSystemMetrics(SM_CXVIRTUALSCREEN)) as f32) }
+}
+pub fn raise(id: isize) { place(id, HWND_TOPMOST) }
+
 const FL: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
 fn place(id: isize, after: HWND) { unsafe { SetWindowPos(h(id), after, 0, 0, 0, 0, FL); } }
 fn topmost(id: isize) -> bool { unsafe { GetWindowLongW(h(id), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 } }

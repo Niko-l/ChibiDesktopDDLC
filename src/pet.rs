@@ -15,7 +15,8 @@ impl Rng {
 #[derive(Clone, Copy, Debug)]
 pub struct Win { pub id: isize, pub l: f32, pub t: f32, pub r: f32, pub b: f32, pub platform: bool }
 
-pub struct World { pub mode: Mode, pub l: f32, pub t: f32, pub r: f32, pub b: f32, pub wins: Vec<Win> }
+/// vl, vr: лівий і правий край усіх моніторів разом.
+pub struct World { pub mode: Mode, pub vl: f32, pub vr: f32, pub l: f32, pub t: f32, pub r: f32, pub b: f32, pub wins: Vec<Win> }
 
 impl World {
     pub fn win(&self, id: isize) -> Option<&Win> { self.wins.iter().find(|w| w.id == id && w.platform) }
@@ -37,6 +38,10 @@ pub enum Act {
     Hop { t: f32, dur: f32, h: f32, left: u8, pose: bool },
     Leap { t: f32, dur: f32, x0: f32, y0: f32, to: Option<isize>, tx: f32, h: f32 },
     Fall { v: f32 },
+    /// Чібі тримають мишкою; координати задає курсор.
+    Drag,
+    /// Виїжджає за край екрана (dir: -1 ліворуч, 1 праворуч).
+    Exit { dir: f32, v: f32 },
 }
 
 pub struct Pet {
@@ -58,15 +63,46 @@ impl Pet {
             self.act = Act::Hop { t: 0.0, dur: JUMP_T[self.ch], h: self.size * 0.5, left: 2, pose: true };
         }
     }
+    pub fn grab(&mut self) { self.y -= self.lift; self.lift = 0.0; self.on = None; self.frame = JUMP; self.act = Act::Drag; }
+    /// Відпустили мишку. edge: курсор уперся в лівий (-1) чи правий (1) край.
+    pub fn release(&mut self, edge: f32, w: &World) {
+        let dir = if edge != 0.0 { edge } else if self.x <= w.vl { -1.0 } else if self.x >= w.vr { 1.0 } else { 0.0 };
+        if dir != 0.0 { self.act = Act::Exit { dir, v: self.size * 2.0 }; return; }
+        if w.mode == Mode::Desktop { self.act = Act::Idle { left: 0.8 }; return; }
+        // Кинули на вікно: застрибує на його верхній край; інакше падає вниз.
+        let under = w.wins.iter().find(|p| self.x >= p.l && self.x < p.r && self.y - 4.0 >= p.t && self.y - 4.0 < p.b);
+        let (to, tx, gy) = match under {
+            Some(p) if p.platform && p.t >= w.t + self.size * 0.6 && p.t < w.b && w.stand(p.id, self.x) => (Some(p.id), self.x - p.l, p.t),
+            _ if self.y > w.b => (None, self.x.clamp(w.l + self.margin(), w.r - self.margin()), w.b),
+            _ => { self.act = Act::Fall { v: 0.0 }; return }
+        };
+        let d = (gy - self.y).abs();
+        self.act = Act::Leap { t: 0.0, dur: 0.25 + (d / self.size).sqrt() * 0.16, x0: self.x, y0: self.y, to, tx, h: self.size * 0.12 };
+    }
+    /// Чи повністю зникла за краєм (half: половина ширини картинки).
+    pub fn gone(&self, half: f32, w: &World) -> bool {
+        matches!(self.act, Act::Exit { dir, .. } if if dir < 0.0 { self.x + half < w.vl } else { self.x - half > w.vr })
+    }
     pub fn drop_down(&mut self) { self.y -= self.lift; self.lift = 0.0; self.on = None; self.act = Act::Fall { v: 0.0 }; }
     fn rest(&mut self, r: &mut Rng) { self.lift = 0.0; self.frame = 2; self.act = Act::Idle { left: r.range(0.6, 4.0) }; }
     fn margin(&self) -> f32 { self.size * 0.3 }
 
     pub fn step(&mut self, dt: f32, w: &World, r: &mut Rng, speed: f32) {
+        match &mut self.act {
+            Act::Drag => return,
+            Act::Exit { dir, v } => {
+                *v = (*v + self.size * 14.0 * dt).min(self.size * 9.0);
+                self.x += *dir * *v * dt;
+                return;
+            }
+            _ => {}
+        }
         let m = self.margin();
+        // Якщо відпустили частково за межами, плавно повертається, без ривка.
+        let slide = self.size * 4.0 * dt;
         if w.mode == Mode::Desktop {
             if self.on.is_some() || matches!(self.act, Act::Leap { .. } | Act::Fall { .. }) { self.y -= self.lift; self.on = None; self.rest(r); }
-            self.y = self.y.clamp((w.t + self.size).min(w.b), w.b);
+            self.y += (self.y.clamp((w.t + self.size).min(w.b), w.b) - self.y).clamp(-slide, slide);
         } else if !matches!(self.act, Act::Leap { .. } | Act::Fall { .. }) {
             match self.on {
                 Some(id) => match w.win(id).copied() {
@@ -81,7 +117,7 @@ impl Pet {
                 None => self.y = w.b,
             }
         }
-        if self.on.is_none() { self.x = self.x.clamp(w.l + m, w.r - m); }
+        if self.on.is_none() { self.x += (self.x.clamp(w.l + m, w.r - m) - self.x).clamp(-slide, slide); }
 
         match self.act {
             Act::Idle { left } => {
@@ -128,6 +164,7 @@ impl Pet {
                     if w.stand(id, self.x) { self.land(id, w, r) } else { self.act = Act::Fall { v: 0.0 } }
                 } else { self.y = w.b; self.on = None; self.rest(r); }
             }
+            Act::Drag | Act::Exit { .. } => {}
             Act::Fall { v } => {
                 self.frame = JUMP; self.lift = 0.0;
                 let v = (v + self.size * 14.0 * dt).min(self.size * 14.0);
@@ -190,7 +227,7 @@ impl Pet {
 mod tests {
     use super::*;
     const DT: f32 = 1.0 / 60.0;
-    fn world(mode: Mode, wins: Vec<Win>) -> World { World { mode, l: 0.0, t: 0.0, r: 2560.0, b: 1392.0, wins } }
+    fn world(mode: Mode, wins: Vec<Win>) -> World { World { mode, vl: 0.0, vr: 2560.0, l: 0.0, t: 0.0, r: 2560.0, b: 1392.0, wins } }
     fn win(id: isize, l: f32, t: f32, r: f32, b: f32) -> Win { Win { id, l, t, r, b, platform: true } }
 
     #[test]
@@ -240,6 +277,40 @@ mod tests {
         assert!(matches!(p.act, Act::Fall { .. }));
         for _ in 0..120 { p.step(DT, &w, &mut r, 1.0); }
         assert!(p.on.is_none() && p.y == 1392.0);
+    }
+    #[test]
+    fn dragged_out_leaves_smoothly_and_only_then_is_gone() {
+        for (edge, x) in [(-1.0, 60.0), (1.0, 2500.0), (0.0, -5.0), (0.0, 2561.0)] {
+            for mode in [Mode::Desktop, Mode::Panel] {
+                let (w, mut r) = (world(mode, vec![]), Rng(3));
+                let mut p = Pet::new(0, 900.0, 800.0, 170.0);
+                p.grab(); (p.x, p.y) = (x, 600.0); p.step(DT, &w, &mut r, 1.0);
+                assert_eq!((p.x, p.y), (x, 600.0));
+                p.release(edge, &w);
+                let mut n = 0;
+                while !p.gone(100.0, &w) {
+                    let q = p.x; p.step(DT, &w, &mut r, 1.0); n += 1;
+                    assert!((p.x - q).abs() < 30.0 && p.y == 600.0 && p.frame == JUMP && n < 90);
+                }
+                assert!(p.x + 100.0 < 0.0 || p.x - 100.0 > 2560.0);
+            }
+        }
+    }
+    #[test]
+    fn dropping_on_window_floor_and_desktop() {
+        let w = world(Mode::Panel, vec![win(1, 600.0, 700.0, 1600.0, 1200.0)]);
+        for (x, y, on, end) in [(900.0, 1000.0, Some(1), 700.0), (900.0, 500.0, Some(1), 700.0), (300.0, 600.0, None, 1392.0), (300.0, 1430.0, None, 1392.0)] {
+            let (mut p, mut r) = (Pet::new(1, 900.0, 1392.0, 170.0), Rng(11));
+            p.grab(); (p.x, p.y) = (x, y); p.release(0.0, &w);
+            let mut n = 0;
+            while matches!(p.act, Act::Leap { .. } | Act::Fall { .. }) { let q = p.y; p.step(DT, &w, &mut r, 1.0); n += 1; assert!(n < 120 && (p.y - q).abs() < 45.0); }
+            assert_eq!((p.on, p.y, p.x), (on, end, x));
+        }
+        let w = world(Mode::Desktop, vec![]);
+        let (mut p, mut r) = (Pet::new(1, 900.0, 1000.0, 170.0), Rng(11));
+        p.grab(); (p.x, p.y) = (20.0, 90.0); p.release(0.0, &w);
+        for _ in 0..30 { let q = (p.x, p.y); p.step(DT, &w, &mut r, 1.0); assert!((p.x - q.0).abs() < 13.0 && (p.y - q.1).abs() < 13.0); }
+        assert!((p.x - 51.0).abs() < 0.01 && (p.y - 170.0).abs() < 0.01);
     }
     #[test]
     fn covered_edge_is_not_standable() {

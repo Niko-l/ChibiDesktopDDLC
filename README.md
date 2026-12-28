@@ -15,6 +15,7 @@ Get `ChibiDesktop.exe` from [Releases](https://github.com/Niko-l/ChibiDesktopDDL
 - Sayori, Natsuki, Yuri and Monika walk, run and hop around. Click one and she jumps twice with a different face.
 - **Desktop mode:** they stay on the desktop, below all your windows.
 - **Taskbar and windows mode:** they walk along the taskbar and the top edges of windows, leap between them, ride a window while you drag it, and fall when it closes.
+- **Drag them:** hold and move a chibi anywhere. In taskbar and windows mode, drop one on a window and she hops onto its top edge. Drop her at the left or right edge of the screen and she slides out and is turned off; turn her back on in the **Characters** menu.
 - **Hide behind…:** choose programs the chibis stay behind (File Explorer by default).
 - **Sleeps during fullscreen apps:** 0% CPU and under 1 MB of memory in use while you play.
 - Optionally hides when a window is maximized.
