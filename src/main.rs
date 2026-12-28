@@ -1,16 +1,17 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
-mod config; mod desktop; mod pet; mod sprite;
+mod config; mod desktop; mod lang; mod pet; mod sprite;
 
 use config::{Config, Mode};
+use lang::Text;
 use pet::{Act, Pet, Rng, Win, World};
 use std::{cell::RefCell, mem::{size_of, zeroed}, ptr::{null, null_mut}, time::Instant};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*,
     System::{LibraryLoader::GetModuleHandleW, ProcessStatus::EmptyWorkingSet, Registry::*, Threading::*},
     UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*}};
 
-const NAMES: [&str; 4] = ["Сайорі", "Нацукі", "Юрі", "Моніка"];
-const SIZES: [(u32, &str); 4] = [(120, "Малий"), (170, "Середній"), (210, "Великий"), (250, "Дуже великий")];
-const SPEEDS: [(u32, &str); 3] = [(60, "Повільно"), (100, "Звичайно"), (170, "Швидко")];
+const TITLES: [&str; 4] = ["Sayori", "Natsuki", "Yuri", "Monika"];
+const SIZES: [u32; 4] = [120, 170, 210, 250];
+const SPEEDS: [u32; 3] = [60, 100, 170];
 const WM_TRAY: u32 = WM_APP + 1;
 
 const ID_CHAR: usize = 100;
@@ -21,6 +22,7 @@ const ID_SPEED: usize = 320;
 const ID_PAUSE: usize = 400;
 const ID_MAX: usize = 401;
 const ID_AUTO: usize = 410;
+const ID_LANG: usize = 500;
 const ID_ABOUT: usize = 900;
 const ID_EXIT: usize = 999;
 const ID_APP: usize = 1000;
@@ -41,7 +43,7 @@ impl Body {
     fn new(ch: usize, x: f32, y: f32, size: f32) -> Body {
         let fr = sprite::frames(ch, size);
         unsafe {
-            let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wide("ChibiPet").as_ptr(), wide(NAMES[ch]).as_ptr(),
+            let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wide("ChibiPet").as_ptr(), wide(TITLES[ch]).as_ptr(),
                 WS_POPUP, 0, 0, fr.w as i32, fr.h as i32, null_mut(), null_mut(), GetModuleHandleW(null()), null());
             let dc = CreateCompatibleDC(null_mut());
             let mut bi: BITMAPINFO = zeroed();
@@ -88,6 +90,7 @@ impl Drop for Body {
 }
 
 impl App {
+    fn text(&self) -> &'static Text { self.cfg.lang.text() }
     fn size(&self) -> f32 { self.cfg.size as f32 * self.scale }
 
     /// Приводить вікна чібі у відповідність до налаштувань.
@@ -181,7 +184,7 @@ impl App {
             n.hWnd = self.main as HWND; n.uID = 1;
             n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
             n.uCallbackMessage = WM_TRAY; n.hIcon = self.icon;
-            for (d, s) in n.szTip.iter_mut().zip(wide("Чібі на робочому столі")) { *d = s; }
+            for (d, s) in n.szTip.iter_mut().zip(wide(self.text().tip)) { *d = s; }
             Shell_NotifyIconW(action, &n);
         }
     }
@@ -197,8 +200,9 @@ impl App {
             ID_AUTO => { set_autostart(!autostart()); return; }
             _ if (ID_CHAR..ID_CHAR + 4).contains(&id) => self.cfg.chars[id - ID_CHAR] ^= true,
             _ if (ID_MODE..ID_MODE + 2).contains(&id) => self.cfg.mode = if id == ID_MODE { Mode::Desktop } else { Mode::Panel },
-            _ if (ID_SIZE..ID_SIZE + SIZES.len()).contains(&id) => self.cfg.size = SIZES[id - ID_SIZE].0,
-            _ if (ID_SPEED..ID_SPEED + SPEEDS.len()).contains(&id) => self.cfg.speed = SPEEDS[id - ID_SPEED].0,
+            _ if (ID_SIZE..ID_SIZE + SIZES.len()).contains(&id) => self.cfg.size = SIZES[id - ID_SIZE],
+            _ if (ID_LANG..ID_LANG + 4).contains(&id) => { self.cfg.lang = lang::ALL[id - ID_LANG].0; self.cfg.save(); self.tray(NIM_MODIFY); return; }
+            _ if (ID_SPEED..ID_SPEED + SPEEDS.len()).contains(&id) => self.cfg.speed = SPEEDS[id - ID_SPEED],
             _ => return,
         }
         self.cfg.save();
@@ -210,43 +214,46 @@ impl App {
         let add = |m: HMENU, id: usize, t: &str, on: bool| { AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { 0 }, id, wide(t).as_ptr()); };
         let sep = |m: HMENU| { AppendMenuW(m, MF_SEPARATOR, 0, null()); };
         let sub = |m: HMENU, s: HMENU, t: &str| { AppendMenuW(m, MF_POPUP, s as usize, wide(t).as_ptr()); };
-        let c = self.cfg.clone();
+        let (c, tx) = (self.cfg.clone(), self.text());
         let m = CreatePopupMenu();
         let s = CreatePopupMenu();
-        for i in 0..4 { add(s, ID_CHAR + i, NAMES[i], c.chars[i]); }
-        sep(s); add(s, ID_ALL, "Усі", c.chars.iter().all(|&x| x));
-        sub(m, s, "Персонажі");
+        for i in 0..4 { add(s, ID_CHAR + i, tx.names[i], c.chars[i]); }
+        sep(s); add(s, ID_ALL, tx.all, c.chars.iter().all(|&x| x));
+        sub(m, s, tx.chars);
         let s = CreatePopupMenu();
-        add(s, ID_MODE, "Робочий стіл (під усіма вікнами)", c.mode == Mode::Desktop);
-        add(s, ID_MODE + 1, "Панель завдань і вікна", c.mode == Mode::Panel);
-        sub(m, s, "Де ходять");
+        add(s, ID_MODE, tx.desktop, c.mode == Mode::Desktop);
+        add(s, ID_MODE + 1, tx.panel, c.mode == Mode::Panel);
+        sub(m, s, tx.place);
         let s = CreatePopupMenu();
-        AppendMenuW(s, MF_STRING | MF_GRAYED, 0, wide("Діє в режимі «Панель завдань і вікна»").as_ptr());
+        AppendMenuW(s, MF_STRING | MF_GRAYED, 0, wide(tx.hide_note).as_ptr());
         sep(s);
         if self.sleeping || self.scan.items.is_empty() { self.scan.update(&[], &c.hide); }
         let mut apps = c.hide.clone();
         for a in self.scan.apps() { if !apps.contains(&a) { apps.push(a); } }
         apps.sort_by_key(|a| (a != "explorer.exe", a.clone()));
         for (i, a) in apps.iter().enumerate() {
-            let t = if a == "explorer.exe" { "Провідник" } else { a.trim_end_matches(".exe") };
+            let t = if a == "explorer.exe" { tx.explorer } else { a.trim_end_matches(".exe") };
             add(s, ID_APP + i, &t.replace('&', "&&"), c.hide.contains(a));
         }
         self.menu_apps = apps;
-        sub(m, s, "Ховатися за…");
+        sub(m, s, tx.hide);
         sep(m);
         let s = CreatePopupMenu();
-        for (i, (v, t)) in SIZES.iter().enumerate() { add(s, ID_SIZE + i, t, c.size == *v); }
-        sub(m, s, "Розмір");
+        for i in 0..4 { add(s, ID_SIZE + i, tx.sizes[i], c.size == SIZES[i]); }
+        sub(m, s, tx.size);
         let s = CreatePopupMenu();
-        for (i, (v, t)) in SPEEDS.iter().enumerate() { add(s, ID_SPEED + i, t, c.speed == *v); }
-        sub(m, s, "Швидкість");
+        for i in 0..3 { add(s, ID_SPEED + i, tx.speeds[i], c.speed == SPEEDS[i]); }
+        sub(m, s, tx.speed);
+        let s = CreatePopupMenu();
+        for (i, l) in lang::ALL.iter().enumerate() { add(s, ID_LANG + i, l.2, c.lang == l.0); }
+        sub(m, s, tx.language);
         sep(m);
-        add(m, ID_PAUSE, "Вимикати під час повноекранних програм", c.pause_fullscreen);
-        add(m, ID_MAX, "Ховати, коли вікно розгорнуте на весь екран", c.hide_maximized);
-        add(m, ID_AUTO, "Запускати разом із Windows", autostart());
+        add(m, ID_PAUSE, tx.pause, c.pause_fullscreen);
+        add(m, ID_MAX, tx.maximized, c.hide_maximized);
+        add(m, ID_AUTO, tx.auto, autostart());
         sep(m);
-        add(m, ID_ABOUT, "Про програму", false);
-        add(m, ID_EXIT, "Вийти", false);
+        add(m, ID_ABOUT, tx.about, false);
+        add(m, ID_EXIT, tx.exit, false);
         m
     }
 }
@@ -294,7 +301,10 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
         WM_COMMAND => {
             match w & 0xffff {
                 ID_EXIT => { DestroyWindow(h); }
-                ID_ABOUT => { MessageBoxW(h, wide("Чібі на робочому столі 1.0\n\nНеофіційна фанатська програма, не пов'язана з Team Salvato.\nПерсонажі: Doki Doki Literature Club! © Team Salvato\nhttps://ddlc.moe").as_ptr(), wide("Про програму").as_ptr(), MB_OK | MB_ICONINFORMATION); }
+                ID_ABOUT => if let Some(tx) = with(|a| a.text()) {
+                    let s = format!("ChibiDesktopDDLC {}\n\n{}\nhttps://ddlc.moe", env!("CARGO_PKG_VERSION"), tx.about_text);
+                    MessageBoxW(h, wide(&s).as_ptr(), wide(tx.about).as_ptr(), MB_OK | MB_ICONINFORMATION);
+                },
                 id => { with(|a| a.command(id)); }
             }
             0
