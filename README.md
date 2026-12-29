@@ -33,10 +33,16 @@ Click the Natsuki icon with a snow cap in the system tray, next to the clock (it
 
 "Start with Windows" remembers where the file is. If you move the file, turn the option off and on again.
 
+## Automatic updates
+
+Since 2.2.0, ChibiSnow checks this repository's latest release each time it starts. If there is a newer version, it downloads it in the background, verifies its SHA-256 checksum and replaces the file; the new version runs the next time you start the app. It only contacts GitHub and sends no personal data. To turn this off, untick **Update automatically** in the tray menu.
+
+If the app is in a folder it cannot write to, such as Program Files, update it by hand.
+
 ## Updating from 1.x
 
 1. In the old ChibiDesktop menu, turn off **Start with Windows** if it is on, then choose **Exit**.
-2. Run `ChibiSnow.exe`. On first start it copies your ChibiDesktop settings.
+2. Run `ChibiSnow.exe`. On first start it copies your ChibiDesktop settings, except where the chibis walk: they now start on the taskbar and windows.
 3. Delete `ChibiDesktop.exe`. If both run, you get two sets of chibis.
 
 ## Building

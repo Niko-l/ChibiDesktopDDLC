@@ -1,5 +1,5 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
-mod config; mod desktop; mod game; mod hud; mod lang; mod overlay; mod pet; mod snow; mod sprite;
+mod config; mod desktop; mod game; mod hud; mod lang; mod overlay; mod pet; mod snow; mod sprite; mod update;
 
 use config::{Config, Mode};
 use desktop::Mon;
@@ -29,6 +29,7 @@ const ID_SPEED: usize = 320;
 const ID_PAUSE: usize = 400;
 const ID_MAX: usize = 401;
 const ID_AUTO: usize = 410;
+const ID_UPDATE: usize = 411;
 const ID_ALL: usize = 110;
 const ID_LANG: usize = 500;
 const ID_ABOUT: usize = 900;
@@ -383,6 +384,7 @@ impl App {
             ID_CASUAL => self.cfg.casual ^= true,
             ID_PAUSE => { self.cfg.pause_fullscreen ^= true; self.scan_at = None; }
             ID_MAX => { self.cfg.hide_maximized ^= true; self.scan_at = None; }
+            ID_UPDATE => self.cfg.update ^= true,
             ID_AUTO => { set_autostart(!autostart()); return; }
             _ if (ID_MODE..ID_MODE + 2).contains(&id) => { self.cfg.mode = if id == ID_MODE { Mode::Desktop } else { Mode::Panel }; self.scan_at = None; }
             _ if (ID_SIZE..ID_SIZE + SIZES.len()).contains(&id) => { self.cfg.size = SIZES[id - ID_SIZE]; self.sync_pets(); }
@@ -459,6 +461,7 @@ impl App {
         add(m, ID_PAUSE, tx.pause, c.pause_fullscreen);
         add(m, ID_MAX, tx.maximized, c.hide_maximized);
         add(m, ID_AUTO, tx.auto, autostart());
+        add(m, ID_UPDATE, tx.update, c.update);
         sep(m);
         add(m, ID_ABOUT, tx.about, false);
         add(m, ID_EXIT, tx.exit, false);
@@ -554,6 +557,7 @@ fn main() {
             last: Instant::now(), scan_at: None, retry_at: None, sleeping: false, period: 0, taskbar_msg: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             scale: GetDpiForSystem() as f32 / 96.0,
         };
+        update::start(app.cfg.update);
         APP.with(|g| *g.borrow_mut() = Some(app));
         with(|a| { a.tray(NIM_ADD); a.sync_stages(); a.sync_pets(); a.timer(15); });
         let mut m: MSG = zeroed();

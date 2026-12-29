@@ -10,7 +10,7 @@ pub struct Text {
     pub tip: &'static str, pub play: &'static str, pub stop: &'static str, pub casual: &'static str, pub snow: &'static str, pub clear: &'static str, pub monitors: &'static str, pub main: &'static str,
     pub chars: &'static str, pub language: &'static str, pub best: &'static str, pub about: &'static str, pub exit: &'static str,
     pub sizes: [&'static str; 4], pub speeds: [&'static str; 3],
-    pub all: &'static str, pub place: &'static str, pub desktop: &'static str, pub panel: &'static str, pub hide: &'static str, pub hide_note: &'static str, pub explorer: &'static str, pub size: &'static str, pub speed: &'static str, pub pause: &'static str, pub maximized: &'static str, pub auto: &'static str,
+    pub all: &'static str, pub place: &'static str, pub desktop: &'static str, pub panel: &'static str, pub hide: &'static str, pub hide_note: &'static str, pub explorer: &'static str, pub size: &'static str, pub speed: &'static str, pub pause: &'static str, pub maximized: &'static str, pub auto: &'static str, pub update: &'static str,
     pub winner: &'static str, pub draw: &'static str, pub record: &'static str, pub about_text: &'static str,
 }
 
@@ -20,7 +20,7 @@ static EN: Text = Text {
     chars: "Characters", language: "Language", best: "Record", about: "About", exit: "Exit",
     winner: "Winner", draw: "Draw", record: "New record!",
     sizes: ["Small", "Medium", "Large", "Extra large"], speeds: ["Slow", "Normal", "Fast"],
-    all: "All", place: "Where they walk", desktop: "Desktop (below all windows)", panel: "Taskbar and windows", hide: "Hide behind…", hide_note: "Works in “Taskbar and windows” mode", explorer: "File Explorer", size: "Size", speed: "Speed", pause: "Turn off while a fullscreen app is running", maximized: "Hide when a window is maximized", auto: "Start with Windows",
+    all: "All", place: "Where they walk", desktop: "Desktop (below all windows)", panel: "Taskbar and windows", hide: "Hide behind…", hide_note: "Works in “Taskbar and windows” mode", explorer: "File Explorer", size: "Size", speed: "Speed", pause: "Turn off while a fullscreen app is running", maximized: "Hide when a window is maximized", auto: "Start with Windows", update: "Update automatically",
     about_text: "Unofficial free fan-made game, not affiliated with Team Salvato.\nCharacters: Doki Doki Literature Club! © Team Salvato",
 };
 static UK: Text = Text {
@@ -29,7 +29,7 @@ static UK: Text = Text {
     chars: "Персонажі", language: "Мова / Language", best: "Рекорд", about: "Про гру", exit: "Вийти",
     winner: "Перемога", draw: "Нічия", record: "Новий рекорд!",
     sizes: ["Малий", "Середній", "Великий", "Дуже великий"], speeds: ["Повільно", "Звичайно", "Швидко"],
-    all: "Усі", place: "Де ходять", desktop: "Робочий стіл (під усіма вікнами)", panel: "Панель завдань і вікна", hide: "Ховатися за…", hide_note: "Діє в режимі «Панель завдань і вікна»", explorer: "Провідник", size: "Розмір", speed: "Швидкість", pause: "Вимикати під час повноекранних програм", maximized: "Ховати, коли вікно розгорнуте на весь екран", auto: "Запускати разом із Windows",
+    all: "Усі", place: "Де ходять", desktop: "Робочий стіл (під усіма вікнами)", panel: "Панель завдань і вікна", hide: "Ховатися за…", hide_note: "Діє в режимі «Панель завдань і вікна»", explorer: "Провідник", size: "Розмір", speed: "Швидкість", pause: "Вимикати під час повноекранних програм", maximized: "Ховати, коли вікно розгорнуте на весь екран", auto: "Запускати разом із Windows", update: "Оновлювати автоматично",
     about_text: "Неофіційна безкоштовна фанатська гра, не пов'язана з Team Salvato.\nПерсонажі: Doki Doki Literature Club! © Team Salvato",
 };
 static ZH: Text = Text {
@@ -38,7 +38,7 @@ static ZH: Text = Text {
     chars: "角色", language: "语言 / Language", best: "纪录", about: "关于", exit: "退出",
     winner: "获胜", draw: "平局", record: "新纪录!",
     sizes: ["小", "中", "大", "特大"], speeds: ["慢", "正常", "快"],
-    all: "全部", place: "活动区域", desktop: "桌面(在所有窗口下方)", panel: "任务栏和窗口", hide: "躲在这些程序后面…", hide_note: "仅在“任务栏和窗口”模式下有效", explorer: "文件资源管理器", size: "大小", speed: "速度", pause: "运行全屏程序时关闭", maximized: "窗口最大化时隐藏", auto: "开机时启动",
+    all: "全部", place: "活动区域", desktop: "桌面(在所有窗口下方)", panel: "任务栏和窗口", hide: "躲在这些程序后面…", hide_note: "仅在“任务栏和窗口”模式下有效", explorer: "文件资源管理器", size: "大小", speed: "速度", pause: "运行全屏程序时关闭", maximized: "窗口最大化时隐藏", auto: "开机时启动", update: "自动更新",
     about_text: "非官方免费粉丝游戏,与 Team Salvato 无关。\n角色:Doki Doki Literature Club! © Team Salvato",
 };
 static PL: Text = Text {
@@ -47,7 +47,7 @@ static PL: Text = Text {
     chars: "Postacie", language: "Język / Language", best: "Rekord", about: "O grze", exit: "Zakończ",
     winner: "Wygrywa", draw: "Remis", record: "Nowy rekord!",
     sizes: ["Mały", "Średni", "Duży", "Bardzo duży"], speeds: ["Wolno", "Normalnie", "Szybko"],
-    all: "Wszystkie", place: "Gdzie chodzą", desktop: "Pulpit (pod wszystkimi oknami)", panel: "Pasek zadań i okna", hide: "Chowaj się za…", hide_note: "Działa w trybie „Pasek zadań i okna”", explorer: "Eksplorator plików", size: "Rozmiar", speed: "Szybkość", pause: "Wyłączaj podczas działania programów pełnoekranowych", maximized: "Ukrywaj, gdy okno jest zmaksymalizowane", auto: "Uruchamiaj z systemem Windows",
+    all: "Wszystkie", place: "Gdzie chodzą", desktop: "Pulpit (pod wszystkimi oknami)", panel: "Pasek zadań i okna", hide: "Chowaj się za…", hide_note: "Działa w trybie „Pasek zadań i okna”", explorer: "Eksplorator plików", size: "Rozmiar", speed: "Szybkość", pause: "Wyłączaj podczas działania programów pełnoekranowych", maximized: "Ukrywaj, gdy okno jest zmaksymalizowane", auto: "Uruchamiaj z systemem Windows", update: "Aktualizuj automatycznie",
     about_text: "Nieoficjalna darmowa gra fanowska, niezwiązana z Team Salvato.\nPostacie: Doki Doki Literature Club! © Team Salvato",
 };
 
