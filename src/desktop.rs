@@ -1,10 +1,12 @@
-//! Огляд вікон Windows: порядок, межі, програми, повноекранний режим.
+//! Огляд вікон і моніторів Windows.
 use std::collections::HashMap;
 use windows_sys::Win32::{Foundation::*, Graphics::{Dwm::*, Gdi::*}, System::Threading::*, UI::WindowsAndMessaging::*};
 
 pub struct Item { pub id: isize, pub r: RECT, pub app: bool, pub platform: bool, pub hide: bool }
 #[derive(Default)]
 pub struct Scan { pub items: Vec<Item>, pub maximized: bool, names: HashMap<(isize, u32), String> }
+#[derive(Clone, PartialEq, Debug)]
+pub struct Mon { pub name: String, pub r: [i32; 4], pub work: [i32; 4], pub primary: bool }
 
 fn h(id: isize) -> HWND { id as HWND }
 
@@ -23,6 +25,8 @@ pub fn bounds(id: isize) -> Option<RECT> {
             || GetWindowRect(h(id), &mut r) != 0 { Some(r) } else { None }
     }
 }
+/// Вікно закрито, згорнуто чи розгорнуто на весь екран.
+pub fn gone(id: isize) -> bool { unsafe { IsWindowVisible(h(id)) == 0 || IsIconic(h(id)) != 0 || IsZoomed(h(id)) != 0 } }
 
 fn exe(pid: u32) -> String {
     unsafe {
@@ -40,7 +44,7 @@ unsafe extern "system" fn collect(w: HWND, l: LPARAM) -> BOOL { (*(l as *mut Vec
 
 impl Scan {
     /// Збирає видимі вікна згори донизу; зупиняється на робочому столі.
-    pub fn update(&mut self, pets: &[isize], hide: &[String]) {
+    pub fn update(&mut self, pets: &[isize], hide: &[String], home: (i32, i32)) {
         self.items.clear();
         self.maximized = false;
         let mut all: Vec<HWND> = Vec::with_capacity(512);
@@ -73,7 +77,7 @@ impl Scan {
                 if r.right - r.left < 60 || r.bottom - r.top < 60 { continue; }
                 let name = self.names.entry((id, pid)).or_insert_with(|| exe(pid)).clone();
                 seen.push((id, pid));
-                if IsZoomed(w) != 0 && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) { self.maximized = true; }
+                if IsZoomed(w) != 0 && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT { x: home.0, y: home.1 }, MONITOR_DEFAULTTOPRIMARY) { self.maximized = true; }
                 let framed = st & (WS_CAPTION | WS_THICKFRAME) != 0;
                 self.items.push(Item { id, r, app: true, platform: framed && IsZoomed(w) == 0 && r.right - r.left > 200, hide: hide.contains(&name) });
             }
@@ -109,23 +113,43 @@ pub fn fullscreen() -> bool {
     }
 }
 
-pub fn work_area() -> RECT {
-    unsafe {
-        let mut r: RECT = std::mem::zeroed();
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut _ as _, 0);
-        r
+unsafe extern "system" fn add_mon(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+    let mut mi: MONITORINFOEXW = std::mem::zeroed();
+    mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(m, &mut mi as *mut _ as _) != 0 {
+        let a = |r: RECT| [r.left, r.top, r.right, r.bottom];
+        let n = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(32);
+        (*(l as *mut Vec<Mon>)).push(Mon { name: String::from_utf16_lossy(&mi.szDevice[..n]).trim_start_matches("\\\\.\\").to_string(),
+            r: a(mi.monitorInfo.rcMonitor), work: a(mi.monitorInfo.rcWork), primary: mi.monitorInfo.dwFlags & 1 != 0 });
     }
+    1
+}
+/// Усі монітори, основний перший.
+pub fn monitors() -> Vec<Mon> {
+    let mut v: Vec<Mon> = Vec::new();
+    unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(add_mon), &mut v as *mut _ as LPARAM); }
+    v.sort_by_key(|m| (!m.primary, m.r[0], m.r[1]));
+    v
 }
 
 /// Лівий і правий край усіх моніторів разом.
 pub fn sides() -> (f32, f32) {
     unsafe { let l = GetSystemMetrics(SM_XVIRTUALSCREEN); (l as f32, (l + GetSystemMetrics(SM_CXVIRTUALSCREEN)) as f32) }
 }
-pub fn raise(id: isize) { place(id, HWND_TOPMOST) }
 
-const FL: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
-fn place(id: isize, after: HWND) { unsafe { SetWindowPos(h(id), after, 0, 0, 0, 0, FL); } }
-fn topmost(id: isize) -> bool { unsafe { GetWindowLongW(h(id), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 } }
+fn place(id: isize, after: HWND) {
+    unsafe { SetWindowPos(h(id), after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING); }
+}
+pub fn raise(id: isize) { place(id, HWND_TOPMOST) }
+pub fn topmost(id: isize) -> bool { unsafe { GetWindowLongW(h(id), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 } }
+/// Тримає вікно чібі просто під шаром снігу, щоб ноги тонули в кучугурі.
+pub fn under(id: isize, over: isize) {
+    unsafe {
+        let mut w = GetWindow(h(id), GW_HWNDPREV);
+        while !w.is_null() { if w == h(over) { return; } w = GetWindow(w, GW_HWNDPREV); }
+    }
+    place(id, h(over));
+}
 fn hits(a: &RECT, b: &RECT) -> bool { a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom }
 
 /// Режим «Робочий стіл»: нижче всіх вікон, але над самим столом (також після Win+D).
@@ -141,7 +165,8 @@ pub fn order_desktop(id: isize, s: &Scan) {
 }
 
 /// Режим «Панель і вікна»: поверх усього, але позаду вибраних програм.
-pub fn order_panel(id: isize, body: RECT, s: &Scan) {
+/// over: шар снігу, під яким чібі стоїть, коли ховатися не треба.
+pub fn order_panel(id: isize, body: RECT, s: &Scan, over: Option<isize>) {
     let mut low: Option<usize> = None;
     for a in 0..3 {
         for b in 0..4 {
@@ -152,7 +177,7 @@ pub fn order_panel(id: isize, body: RECT, s: &Scan) {
         }
     }
     match low {
-        None => if !topmost(id) { place(id, HWND_TOPMOST) },
+        None => { if !topmost(id) { place(id, HWND_TOPMOST) } if let Some(o) = over { under(id, o); } }
         Some(i) => {
             let ok = s.items.iter().position(|q| q.id == id)
                 .map_or(false, |p| p > i && !s.items[i + 1..p].iter().any(|q| q.app && !q.hide && hits(&q.r, &body)));
@@ -160,4 +185,3 @@ pub fn order_panel(id: isize, body: RECT, s: &Scan) {
         }
     }
 }
-

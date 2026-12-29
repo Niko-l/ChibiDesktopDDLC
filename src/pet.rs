@@ -38,6 +38,10 @@ pub enum Act {
     Hop { t: f32, dur: f32, h: f32, left: u8, pose: bool },
     Leap { t: f32, dur: f32, x0: f32, y0: f32, to: Option<isize>, tx: f32, h: f32 },
     Fall { v: f32 },
+    /// Ліпить сніжку, кидає її, отримала сніжкою.
+    Make { t: f32 },
+    Throw { t: f32 },
+    Hit { t: f32, dir: f32 },
     /// Чібі тримають мишкою; координати задає курсор.
     Drag,
     /// Виїжджає за край екрана (dir: -1 ліворуч, 1 праворуч).
@@ -63,6 +67,16 @@ impl Pet {
             self.act = Act::Hop { t: 0.0, dur: JUMP_T[self.ch], h: self.size * 0.5, left: 2, pose: true };
         }
     }
+    /// Ухиляється від сніжки стрибком.
+    pub fn dodge(&mut self) {
+        if matches!(self.act, Act::Idle { .. } | Act::Walk { .. }) { self.act = Act::Hop { t: 0.0, dur: 0.55, h: self.size * 0.75, left: 1, pose: true }; }
+    }
+    /// У чібі влучили: відкидає в бік польоту. У стрибку чи в руці стан не змінюється.
+    pub fn hit(&mut self, dir: f32) {
+        if !matches!(self.act, Act::Drag | Act::Exit { .. } | Act::Leap { .. } | Act::Fall { .. }) { self.act = Act::Hit { t: 0.0, dir }; }
+    }
+    /// Стоїть на опорі (а не летить і не в руці).
+    pub fn grounded(&self) -> bool { !matches!(self.act, Act::Drag | Act::Exit { .. } | Act::Leap { .. } | Act::Fall { .. }) }
     pub fn grab(&mut self) { self.y -= self.lift; self.lift = 0.0; self.on = None; self.frame = JUMP; self.act = Act::Drag; }
     /// Відпустили мишку. edge: курсор уперся в лівий (-1) чи правий (1) край.
     pub fn release(&mut self, edge: f32, w: &World) {
@@ -163,6 +177,24 @@ impl Pet {
                 else if let Some(id) = to {
                     if w.stand(id, self.x) { self.land(id, w, r) } else { self.act = Act::Fall { v: 0.0 } }
                 } else { self.y = w.b; self.on = None; self.rest(r); }
+            }
+            Act::Make { t } => {
+                self.lift = 0.0;
+                self.frame = (2.0 + (t * 22.0).sin() * 1.4).round() as usize;
+                if t > 2.0 { self.rest(r); } else { self.act = Act::Make { t: t + dt }; }
+            }
+            Act::Throw { t } => {
+                let p = (t / 0.4).min(1.0);
+                self.frame = JUMP;
+                self.lift = self.size * 0.5 * p * (1.0 - p);
+                if p < 1.0 { self.act = Act::Throw { t: t + dt }; } else { self.rest(r); }
+            }
+            Act::Hit { t, dir } => {
+                let p = (t / 0.55).min(1.0);
+                self.x += dir * self.size * 1.6 * (1.0 - p) * dt;
+                self.lift = self.size * 0.5 * p * (1.0 - p);
+                self.frame = if (dir > 0.0) != self.flip { 4 } else { 0 };
+                if p < 1.0 { self.act = Act::Hit { t: t + dt, dir }; } else { self.rest(r); }
             }
             Act::Drag | Act::Exit { .. } => {}
             Act::Fall { v } => {

@@ -85,3 +85,6 @@ fn all_sprites_render() {
         assert_ne!(fr.f[2], fr.f[JUMP]);
     }
 }
+
+/// Кадр спокою в повному розмірі (BGRA з домноженою альфою).
+pub fn idle(ch: usize) -> Vec<u8> { decode(PNG[ch][0]).2 }
