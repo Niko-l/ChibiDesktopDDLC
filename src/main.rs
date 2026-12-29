@@ -51,7 +51,7 @@ fn pressed_at() -> POINT { let v = unsafe { GetMessagePos() }; POINT { x: v as u
 fn button_down() -> bool { unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 || GetAsyncKeyState(VK_RBUTTON as i32) < 0 } }
 
 struct App {
-    grab: Option<Grab>, cfg: Config, main: isize, icon: HICON, bodies: Vec<Body>, stages: Vec<Stage>, mons: Vec<Mon>, world: World, rng: Rng,
+    front: Vec<isize>, grab: Option<Grab>, cfg: Config, main: isize, icon: HICON, bodies: Vec<Body>, stages: Vec<Stage>, mons: Vec<Mon>, world: World, rng: Rng,
     scan: desktop::Scan, menu_apps: Vec<String>, game: Game, hud: Option<Hud>, result: f32, last: Instant, scan_at: Option<Instant>, retry_at: Option<Instant>, sleeping: bool, period: u32, taskbar_msg: u32, scale: f32,
 }
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
@@ -229,6 +229,8 @@ impl App {
             }
             true
         });
+        let wins = &self.world.wins;
+        if let Some(v) = desktop::active(|id| wins.iter().any(|w| w.id == id)) { if v != self.front { self.front = v; busy = true; } }
         for b in &mut self.bodies {
             let air = !b.pet.grounded();
             b.pet.step(dt, &self.world, &mut self.rng, self.cfg.speed as f32 / 100.0 * if self.game.on { 1.4 } else { 1.0 });
@@ -267,6 +269,7 @@ impl App {
         let mut snowing = false;
         for (i, s) in self.stages.iter_mut().enumerate() {
             s.field.set_level(self.cfg.snow);
+            s.field.front.clone_from(&self.front);
             s.field.sync(&self.world.wins, desktop::gone);
             for &(x, y, n, f) in puffs.iter().filter(|q| { let r = s.mon.r; q.0 >= r[0] as f32 && q.0 < r[2] as f32 && q.1 >= r[1] as f32 && q.1 < r[3] as f32 }) { s.field.burst(x, y, n, f); }
             s.field.step(dt);
@@ -547,7 +550,7 @@ fn main() {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
         let app = App {
             scan: Default::default(), menu_apps: vec![], world: World { mode: Mode::Panel, vl: 0.0, vr: 0.0, l: 0.0, t: 0.0, r: 0.0, b: 0.0, wins: vec![] },
-            grab: None, cfg: Config::load(), main: main as isize, icon, bodies: vec![], stages: vec![], mons: vec![], rng: Rng(seed), game: Game::default(), hud: None, result: 0.0,
+            front: vec![], grab: None, cfg: Config::load(), main: main as isize, icon, bodies: vec![], stages: vec![], mons: vec![], rng: Rng(seed), game: Game::default(), hud: None, result: 0.0,
             last: Instant::now(), scan_at: None, retry_at: None, sleeping: false, period: 0, taskbar_msg: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             scale: GetDpiForSystem() as f32 / 96.0,
         };
@@ -607,6 +610,9 @@ fn stairs() {
     }
     assert_eq!(pets.iter().map(|p| p.0.on).collect::<Vec<_>>(), [Some(3), Some(2), Some(1), None]);
     if let Some(d) = std::env::var_os("SCENE_PREVIEW") {
+        f.front = vec![3];
+        compose(&std::path::Path::new(&d).join("active.png"), &mut f, &[], &pets, &fr, &world.wins, true);
+        f.front.clear();
         for m in [false, true] { compose(&std::path::Path::new(&d).join(format!("stairs_{}.png", m as u8)), &mut f, &[], &pets, &fr, &world.wins, m); }
     }
 }

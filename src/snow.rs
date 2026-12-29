@@ -13,7 +13,8 @@ const FLOOR: isize = 0;
 
 struct Flake { x: f32, y: f32, v: f32, phase: f32, kind: u8 }
 /// Грудка снігу, що падає; vol: скільки снігу додасть там, де впаде.
-struct Clump { x: f32, y: f32, vx: f32, vy: f32, vol: f32 }
+/// near: розсип від чібі, він перед усіма вікнами.
+struct Clump { x: f32, y: f32, vx: f32, vy: f32, vol: f32, near: bool }
 struct Pile { id: isize, l: f32, t: f32, r: f32, x0: i32, top: i32, h: Vec<f32>, hidden: bool, z: usize }
 
 /// Те, що малюється поверх чібі (координати екранні).
@@ -33,6 +34,8 @@ impl Mask<'_> {
 pub struct Field {
     ox: f32, oy: f32, pub p: f32, pub w: usize, pub h: usize, floor_px: f32,
     level: usize, flakes: Vec<Flake>, clumps: Vec<Clump>, piles: Vec<Pile>, wins: Vec<Win>, rng: Rng, time: f32, melt: f32,
+    /// Активне вікно (і його власник): сніг падає за ним, але лягає на верхній край.
+    pub front: Vec<isize>,
     pub px: Vec<u32>,
 }
 
@@ -96,7 +99,7 @@ impl Field {
     pub fn new(l: f32, t: f32, r: f32, b: f32, floor: f32, p: f32, seed: u64) -> Field {
         let (w, h) = (((r - l) / p).ceil() as usize, ((b - t) / p).ceil() as usize);
         let mut f = Field { ox: l, oy: t, p, w, h, floor_px: floor, level: 0, flakes: vec![], clumps: vec![], piles: vec![], wins: vec![],
-            rng: Rng(seed | 1), time: 0.0, melt: 0.0, px: vec![0; w * h] };
+            rng: Rng(seed | 1), time: 0.0, melt: 0.0, front: vec![], px: vec![0; w * h] };
         f.piles.push(Pile::new(FLOOR, 0, ((floor - t) / p).round() as i32, w));
         f
     }
@@ -120,14 +123,14 @@ impl Field {
     fn clump(&mut self, x: f32, y: f32, vx: f32, vol: f32) {
         if vol < 0.02 || self.clumps.len() > 4000 { return; }
         let (a, b) = (self.rng.range(-9.0, 9.0), self.rng.range(-22.0, 12.0));
-        self.clumps.push(Clump { x, y, vx: vx + a, vy: b, vol });
+        self.clumps.push(Clump { x, y, vx: vx + a, vy: b, vol, near: false });
     }
     /// Розсип від сніжки чи приземлення (екранні координати).
     pub fn burst(&mut self, x: f32, y: f32, n: usize, power: f32) {
         let (x, y) = ((x - self.ox) / self.p, (y - self.oy) / self.p);
         for _ in 0..n {
             let (a, b) = (self.rng.range(-1.0, 1.0) * power, -self.rng.range(0.2, 1.0) * power);
-            self.clumps.push(Clump { x, y, vx: a, vy: b, vol: 0.25 });
+            self.clumps.push(Clump { x, y, vx: a, vy: b, vol: 0.25, near: true });
         }
     }
     fn shed(&mut self, p: Pile) {
@@ -200,6 +203,13 @@ impl Field {
     }
     fn hides(&self, p: &Pile, x: f32, y: f32) -> bool { covered(&self.wins, p.z, self.ox + (x + 0.5) * self.p, self.oy + (y + 0.5) * self.p) }
 
+    /// Чи ховає цю клітинку активне вікно: воно тут найвище.
+    fn behind(&self, x: i32, y: i32) -> bool {
+        if self.front.is_empty() { return false; }
+        let (x, y) = (self.ox + (x as f32 + 0.5) * self.p, self.oy + (y as f32 + 0.5) * self.p);
+        self.wins.iter().find(|w| x >= w.l && x < w.r && y >= w.t && y < w.b).map_or(false, |w| self.front.contains(&w.id))
+    }
+
     pub fn step(&mut self, dt: f32) {
         self.time += dt;
         let want = self.want();
@@ -250,7 +260,9 @@ impl Field {
         let Some(p) = self.pile(on) else { return 0.0 };
         let (a, b) = (((x - half - self.ox) / self.p) as i32 - p.x0, ((x + half - self.ox) / self.p) as i32 - p.x0);
         let (a, b) = (a.clamp(0, p.h.len() as i32 - 1) as usize, b.clamp(0, p.h.len() as i32 - 1) as usize);
-        p.h[a..=b.max(a)].iter().sum::<f32>() / (b.max(a) - a + 1) as f32 * self.p
+        // Сніг на панелі, схований за активним вікном, ніг не закриває.
+        let seen = |i: usize| p.id != FLOOR || !self.behind(p.x0 + i as i32, p.top - 1);
+        (a..=b.max(a)).filter(|&i| seen(i)).map(|i| p.h[i]).sum::<f32>() / (b.max(a) - a + 1) as f32 * self.p
     }
     /// Чібі притоптує сніг (k: частка, що лишається); повертає, скільки прибрано.
     pub fn press(&mut self, on: Option<isize>, x: f32, half: f32, k: f32) {
@@ -265,12 +277,14 @@ impl Field {
     fn dot(&mut self, x: i32, y: i32, c: u32) {
         if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h { self.px[y as usize * self.w + x as usize] = c; }
     }
-    fn stamp(&mut self, x: i32, y: i32, art: &[&str]) {
+    /// far: частинка далеко, активне вікно її закриває.
+    fn stamp(&mut self, x: i32, y: i32, far: bool, art: &[&str]) {
         let (hw, hh) = (art[0].len() as i32 / 2, art.len() as i32 / 2);
         for (j, row) in art.iter().enumerate() {
             for (i, ch) in row.bytes().enumerate() {
                 let c = match ch { b'#' => WHITE, b'+' => PALE, b'o' => EDGE, _ => continue };
-                self.dot(x - hw + i as i32, y - hh + j as i32, c);
+                let (x, y) = (x - hw + i as i32, y - hh + j as i32);
+                if !far || !self.behind(x, y) { self.dot(x, y, c); }
             }
         }
     }
@@ -281,10 +295,10 @@ impl Field {
             let f = &self.flakes[k];
             let (x, y) = (f.x as i32, f.y.floor() as i32);
             match f.kind {
-                0 => self.dot(x, y, PALE),
-                1 => self.stamp(x, y, &["##", "#+"]),
-                2 => self.stamp(x, y, &["o#o", "###", "o#o"]),
-                _ => self.stamp(x, y, &["#.#.#", ".o#o.", "#####", ".o#o.", "#.#.#"]),
+                0 => self.stamp(x, y, true, &["+"]),
+                1 => self.stamp(x, y, true, &["##", "#+"]),
+                2 => self.stamp(x, y, true, &["o#o", "###", "o#o"]),
+                _ => self.stamp(x, y, true, &["#.#.#", ".o#o.", "#####", ".o#o.", "#.#.#"]),
             }
         }
         for k in 0..self.piles.len() {
@@ -305,7 +319,7 @@ impl Field {
                 let low = side(i as i32 - 1).min(side(i as i32 + 1));
                 for q in 0..n {
                     let y = top - n + q;
-                    if near && self.hides(&self.piles[k], x as f32, y as f32) { continue; }
+                    if near && self.hides(&self.piles[k], x as f32, y as f32) || floor && self.behind(x, y) { continue; }
                     let (sx, sy) = (self.ox + (x as f32 + 0.5) * self.p, self.oy + (y as f32 + 0.5) * self.p);
                     if over.iter().any(|m| m.solid(sx, sy)) { continue; }
                     let up = n - q; // висота клітинки над опорою
@@ -317,8 +331,8 @@ impl Field {
         }
         for k in 0..self.clumps.len() {
             let c = &self.clumps[k];
-            let (x, y, v) = (c.x as i32, c.y as i32, c.vol);
-            if v < 0.6 { self.dot(x, y, WHITE); } else if v < 3.0 { self.stamp(x, y, &["##", "#+"]); } else { self.stamp(x, y, &["o#o", "###", "o+o"]); }
+            let (x, y, v, far) = (c.x as i32, c.y as i32, c.vol, !c.near);
+            if v < 0.6 { self.stamp(x, y, far, &["#"]); } else if v < 3.0 { self.stamp(x, y, far, &["##", "#+"]); } else { self.stamp(x, y, far, &["o#o", "###", "o+o"]); }
         }
         for f in fx {
             match *f {
@@ -420,6 +434,32 @@ mod tests {
         assert_eq!(at(Some(5)), (255, 255)); // своя кучугура закриває ноги
         assert_eq!(at(Some(0)), (0, 255));   // чужа ховається за чібі, але поруч видна
         assert_eq!(at(None), (0, 255));
+    }
+    #[test]
+    fn snow_falls_behind_active_window_but_lands_on_it() {
+        let mut f = field();
+        // 7: активне; 3: невелике вікно перед ним; 5: сусіднє неактивне. Активне доходить до панелі.
+        let w = [win(3, 500.0, 600.0, 760.0, 800.0), win(7, 300.0, 400.0, 1200.0, 1032.0), win(5, 1250.0, 400.0, 1800.0, 900.0)];
+        run(&mut f, &[], 60.0); // на підлозі вже є кучугура
+        f.front = vec![7];
+        run(&mut f, &w, 60.0);
+        assert!(f.volume(7) > 100.0, "{}", f.volume(7));
+        assert_eq!(f.depth(Some(0), 1000.0, 20.0), 0.0);
+        let mut seen = [0usize; 3];
+        for _ in 0..40 {
+            f.sync(&w, |_| false); f.step(1.0 / 30.0); f.render(&[], &[]);
+            for y in 0..f.h { for x in 0..f.w {
+                if f.px[y * f.w + x] == 0 { continue; }
+                let (sx, sy) = (x as f32 * 3.0 + 1.5, y as f32 * 3.0 + 1.5);
+                if let Some(k) = w.iter().position(|w| sx >= w.l && sx < w.r && sy >= w.t && sy < w.b) {
+                    // Кучугура меншого вікна лежить на ньому, перед активним.
+                    if k != 1 || sx < 497.0 || sx > 763.0 || sy < 540.0 || sy > 600.0 { seen[k] += 1; }
+                }
+            } }
+        }
+        assert!(seen[1] == 0 && seen[0] > 0 && seen[2] > 0, "{seen:?}");
+        f.front.clear(); f.render(&[], &[]);
+        assert!(f.depth(Some(0), 1000.0, 20.0) > 0.0);
     }
     #[test]
     fn hidden_desktop_keeps_snow() {

@@ -91,6 +91,19 @@ impl Scan {
     }
 }
 
+/// Активне вікно разом із власником (для діалогів). None: активні ми самі, панель чи щось службове, тож лишається попереднє.
+pub fn active(known: impl Fn(isize) -> bool) -> Option<Vec<isize>> {
+    unsafe {
+        let w = GetForegroundWindow();
+        if w.is_null() { return None; }
+        if is_desktop(&class(w)) { return Some(vec![]); }
+        let mut v = vec![w as isize, GetAncestor(w, GA_ROOTOWNER) as isize];
+        v.dedup();
+        v.retain(|&id| known(id));
+        if v.is_empty() { None } else { Some(v) }
+    }
+}
+
 /// Чи активна програма, що займає весь монітор (гра, відео, F11).
 pub fn fullscreen() -> bool {
     unsafe {
