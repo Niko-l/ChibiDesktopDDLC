@@ -103,7 +103,7 @@ impl Body {
         self.pos = pos;
     }
     fn mask(&self) -> Mask<'_> {
-        Mask { on: self.pet.grounded().then(|| self.pet.on.unwrap_or(0)), x: self.pos.0, y: self.pos.1, w: self.fr.w, h: self.fr.h, flip: self.pet.flip, px: &self.fr.f[self.pet.frame] }
+        Mask { ch: self.pet.ch, lean: sprite::lean(self.pet.frame, self.pet.size, self.pet.flip), on: self.pet.grounded().then(|| self.pet.on.unwrap_or(0)), x: self.pos.0, y: self.pos.1, w: self.fr.w, h: self.fr.h, flip: self.pet.flip, px: &self.fr.f[self.pet.frame] }
     }
     fn body_rect(&self) -> RECT {
         let (s, p) = (self.pet.size, &self.pet);
@@ -273,7 +273,11 @@ impl App {
             s.field.front.clone_from(&self.front);
             s.field.sync(&self.world.wins, desktop::gone);
             for &(x, y, n, f) in puffs.iter().filter(|q| { let r = s.mon.r; q.0 >= r[0] as f32 && q.0 < r[2] as f32 && q.1 >= r[1] as f32 && q.1 < r[3] as f32 }) { s.field.burst(x, y, n, f); }
+            // Шапки лише в тих, кого видно: не під вікнами й не за програмами, за якими чібі ховаються.
+            let heads: Vec<Mask> = self.bodies.iter().filter(|b| i == 0 && self.world.mode == Mode::Panel && desktop::topmost(b.hwnd)).map(|b| b.mask()).collect();
+            s.field.heads(&heads);
             s.field.step(dt);
+            if i == 0 { for b in &mut self.bodies { snow::snowed(&mut b.pet, &mut s.field, dt); } }
             let still = s.field.quiet() && fx.is_empty() && !busy;
             snowing |= !s.field.quiet();
             // Нерухомий кадр повторно не малюємо (крім першого після руху).
@@ -570,7 +574,7 @@ fn main() {
 fn compose(path: &std::path::Path, f: &mut Field, fx: &[snow::Fx], pets: &[(Pet, f32)], fr: &[sprite::Frames], wins: &[Win], masked: bool) {
     let at = |p: &Pet, bury: f32| ((p.x - fr[p.ch].ax).round() as i32, (p.y - p.lift - bury - fr[p.ch].foot).round() as i32);
     let masks: Vec<Mask> = pets.iter().filter(|_| masked).map(|(p, b)| { let (q, o) = (&fr[p.ch], at(p, *b));
-        Mask { on: p.grounded().then(|| p.on.unwrap_or(0)), x: o.0, y: o.1, w: q.w, h: q.h, flip: p.flip, px: &q.f[p.frame] } }).collect();
+        Mask { ch: p.ch, lean: sprite::lean(p.frame, p.size, p.flip), on: p.grounded().then(|| p.on.unwrap_or(0)), x: o.0, y: o.1, w: q.w, h: q.h, flip: p.flip, px: &q.f[p.frame] } }).collect();
     f.render(fx, &masks);
     let mut out = vec![0u8; 1600 * 900 * 3];
     for y in 0..900 { for x in 0..1600 {
@@ -649,4 +653,39 @@ fn scene() {
         compose(&std::path::Path::new(&dir).join(format!("scene_{k}.png")), &mut f, &fx, &pets, &fr, &world.wins, true);
     }
     assert!(game.score.iter().sum::<u32>() > 0);
+}
+
+/// Вікно закрили над чібі: на голові росте шапка, чібі стоїть, трясеться, шапка зникає, сніг лежить унизу. SCENE_PREVIEW=тека
+#[test]
+fn snow_cap() {
+    for (size, active) in [(170.0, false), (100.0, false), (170.0, true)] {
+        let mut world = World { mode: Mode::Panel, vl: 0.0, vr: 1600.0, l: 0.0, t: 0.0, r: 1600.0, b: 852.0,
+            wins: vec![Win { id: 9, l: 100.0, t: 330.0, r: 1500.0, b: 600.0, platform: true }] };
+        let (mut rng, mut f) = (Rng(77), Field::new(0.0, 0.0, 1600.0, 900.0, 852.0, 3.0, 5));
+        f.set_level(3);
+        let fr: Vec<_> = (0..4).map(|c| sprite::frames(c, size)).collect();
+        let mut pets: Vec<(Pet, f32)> = (0..4).map(|c| (Pet::new(c, 300.0 + 330.0 * c as f32, 852.0, size), 0.0)).collect();
+        for _ in 0..2400 { f.sync(&world.wins, |_| false); f.step(1.0 / 20.0); }
+        assert!((0..4).all(|c| !f.carries(c)), "звичайний снігопад шапок не робить");
+        f.set_level(0);
+        world.wins.clear();
+        // Під вікном, що закрили, відкрилося інше, на весь екран, і стало активним.
+        if active { world.wins.push(Win { id: 4, l: 0.0, t: 0.0, r: 1600.0, b: 852.0, platform: false }); f.front = vec![4]; }
+        let (mut had, mut shook) = ([false; 4], [false; 4]);
+        for k in 0..480 {
+            let dt = 1.0 / 60.0;
+            for (p, _) in &mut pets { p.step(dt, &world, &mut rng, 1.0); }
+            f.sync(&world.wins, |_| true);
+            let masks: Vec<Mask> = pets.iter().map(|(p, b)| { let q = &fr[p.ch];
+                Mask { ch: p.ch, lean: sprite::lean(p.frame, p.size, p.flip), on: Some(0), x: (p.x - q.ax).round() as i32, y: (p.y - p.lift - b - q.foot).round() as i32, w: q.w, h: q.h, flip: p.flip, px: &q.f[p.frame] } }).collect();
+            f.heads(&masks);
+            f.step(dt);
+            for (p, _) in &mut pets { snow::snowed(p, &mut f, dt); had[p.ch] |= f.carries(p.ch); shook[p.ch] |= matches!(p.act, Act::Shake { .. }); }
+            if let (Some(d), true) = (std::env::var_os("SCENE_PREVIEW"), [18, 40, 75, 125, 150, 170, 200].contains(&k)) {
+                compose(&std::path::Path::new(&d).join(format!("cap_{size}_{}_{k:03}.png", active as u8)), &mut f, &[], &pets, &fr, &world.wins, true);
+            }
+        }
+        assert_eq!((had, shook), ([true; 4], [true; 4]), "розмір {size}, активне {active}");
+        assert!((0..4).all(|c| !f.carries(c)), "усі струсили сніг");
+    }
 }

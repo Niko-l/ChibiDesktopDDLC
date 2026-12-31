@@ -1,6 +1,6 @@
 //! Сніг одного монітора: сніжинки, кучугури, грудки. Без викликів Windows, тому все покрито тестами.
 //! Усі внутрішні координати в «клітинках»: одна клітинка = p екранних пікселів.
-use crate::pet::{Rng, Win};
+use crate::pet::{Act, Pet, Rng, Win};
 
 /// Скільки сніжинок припадає на 1000 клітинок площі для кожного рівня.
 const DENSITY: [f32; 4] = [0.0, 0.3, 0.75, 1.7];
@@ -13,15 +13,16 @@ const FLOOR: isize = 0;
 
 struct Flake { x: f32, y: f32, v: f32, phase: f32, kind: u8 }
 /// Грудка снігу, що падає; vol: скільки снігу додасть там, де впаде.
-/// near: розсип від чібі, він перед усіма вікнами.
-struct Clump { x: f32, y: f32, vx: f32, vy: f32, vol: f32, near: bool }
+/// near: розсип від чібі, він перед усіма вікнами. shed: сніг вікна, яке щойно зникло; над головою чібі його видно завжди.
+struct Clump { x: f32, y: f32, vx: f32, vy: f32, vol: f32, near: bool, shed: bool }
 struct Pile { id: isize, l: f32, t: f32, r: f32, x0: i32, top: i32, h: Vec<f32>, hidden: bool, z: usize }
 
 /// Те, що малюється поверх чібі (координати екранні).
 pub enum Fx { Ball { x: f32, y: f32, r: f32 }, Splat { x: f32, y: f32, k: f32 } }
 
 /// Силует чібі на екрані: сніг інших вікон малюється під нею. on: опора, на якій вона стоїть (0: підлога, None: у повітрі).
-pub struct Mask<'a> { pub on: Option<isize>, pub x: i32, pub y: i32, pub w: usize, pub h: usize, pub flip: bool, pub px: &'a [u8] }
+/// ch: хто це, lean: на скільки пікселів голова зсунута нахилом.
+pub struct Mask<'a> { pub ch: usize, pub lean: f32, pub on: Option<isize>, pub x: i32, pub y: i32, pub w: usize, pub h: usize, pub flip: bool, pub px: &'a [u8] }
 impl Mask<'_> {
     fn solid(&self, x: f32, y: f32) -> bool {
         let (i, j) = (x as i32 - self.x, y as i32 - self.y);
@@ -31,7 +32,39 @@ impl Mask<'_> {
     }
 }
 
+/// Снігова шапка на голові чібі. h: товщина в кожному стовпчику, top: верх волосся під ним (клітинки екрана), x0: перший стовпчик.
+#[derive(Default)]
+struct Cap { x0: i32, h: Vec<f32>, top: Vec<Option<i32>>, max: Vec<f32>, since: f32, calm: f32, loose: f32, lean: f32 }
+impl Cap {
+    fn volume(&self) -> f32 { self.h.iter().sum() }
+    fn drop_all(&mut self) { self.h.fill(0.0); (self.since, self.calm, self.loose) = (0.0, 0.0, 0.0); }
+    fn top_at(&self, x: i32) -> Option<i32> { self.top.get(usize::try_from(x - self.x0).ok()?).copied().flatten() }
+    /// Приймає грудку, повертає, скільки не вмістилося.
+    fn add(&mut self, x: i32, vol: f32) -> f32 {
+        let mut rest = vol;
+        for o in [0, -1, 1] {
+            let Ok(k) = usize::try_from(x - self.x0 + o) else { continue };
+            if k >= self.h.len() || self.top[k].is_none() { continue; }
+            let v = (self.max[k] - self.h[k]).clamp(0.0, rest);
+            self.h[k] += v; rest -= v;
+        }
+        if rest < vol { if self.since <= 0.0 { self.since = 0.001; } self.calm = 0.0; }
+        rest
+    }
+    /// Сніг скочується з вищих місць у нижчі, тож шапка кругла, а не повторює пасма.
+    fn relax(&mut self) {
+        for _ in 0..2 { for i in 1..self.h.len() {
+            let (Some(a), Some(b)) = (self.top[i - 1], self.top[i]) else { continue };
+            let d = (b as f32 - self.h[i]) - (a as f32 - self.h[i - 1]);
+            let (from, to) = if d > 0.0 { (i - 1, i) } else { (i, i - 1) };
+            let v = ((d.abs() - 1.1).max(0.0) * 0.3).min(self.h[from]);
+            self.h[from] -= v; self.h[to] += v;
+        } }
+    }
+}
+
 pub struct Field {
+    caps: [Cap; 4],
     ox: f32, oy: f32, pub p: f32, pub w: usize, pub h: usize, floor_px: f32,
     level: usize, flakes: Vec<Flake>, clumps: Vec<Clump>, piles: Vec<Pile>, wins: Vec<Win>, rng: Rng, time: f32, melt: f32,
     /// Активне вікно (і його власник): сніг падає за ним, але лягає на верхній край.
@@ -98,7 +131,7 @@ fn covered(wins: &[Win], z: usize, x: f32, y: f32) -> bool {
 impl Field {
     pub fn new(l: f32, t: f32, r: f32, b: f32, floor: f32, p: f32, seed: u64) -> Field {
         let (w, h) = (((r - l) / p).ceil() as usize, ((b - t) / p).ceil() as usize);
-        let mut f = Field { ox: l, oy: t, p, w, h, floor_px: floor, level: 0, flakes: vec![], clumps: vec![], piles: vec![], wins: vec![],
+        let mut f = Field { caps: Default::default(), ox: l, oy: t, p, w, h, floor_px: floor, level: 0, flakes: vec![], clumps: vec![], piles: vec![], wins: vec![],
             rng: Rng(seed | 1), time: 0.0, melt: 0.0, front: vec![], px: vec![0; w * h] };
         f.piles.push(Pile::new(FLOOR, 0, ((floor - t) / p).round() as i32, w));
         f
@@ -110,7 +143,7 @@ impl Field {
     }
     fn want(&self) -> usize { (DENSITY[self.level] * (self.w * self.h) as f32 / 1000.0) as usize }
     pub fn set_level(&mut self, level: usize) { self.level = level.min(3); }
-    pub fn quiet(&self) -> bool { self.flakes.is_empty() && self.clumps.is_empty() && self.melt <= 0.0 }
+    pub fn quiet(&self) -> bool { self.flakes.is_empty() && self.clumps.is_empty() && self.melt <= 0.0 && !(0..4).any(|c| self.carries(c)) }
     /// Розтоплює всі кучугури (також на прихованих вікнах); сніг, що падає, лишається.
     pub fn clear(&mut self) { self.melt = MELT; }
 
@@ -123,17 +156,60 @@ impl Field {
     fn clump(&mut self, x: f32, y: f32, vx: f32, vol: f32) {
         if vol < 0.02 || self.clumps.len() > 4000 { return; }
         let (a, b) = (self.rng.range(-9.0, 9.0), self.rng.range(-22.0, 12.0));
-        self.clumps.push(Clump { x, y, vx: vx + a, vy: b, vol, near: false });
+        self.clumps.push(Clump { x, y, vx: vx + a, vy: b, vol, near: false, shed: false });
     }
     /// Розсип від сніжки чи приземлення (екранні координати).
     pub fn burst(&mut self, x: f32, y: f32, n: usize, power: f32) {
         let (x, y) = ((x - self.ox) / self.p, (y - self.oy) / self.p);
         for _ in 0..n {
             let (a, b) = (self.rng.range(-1.0, 1.0) * power, -self.rng.range(0.2, 1.0) * power);
-            self.clumps.push(Clump { x, y, vx: a, vy: b, vol: 0.25, near: true });
+            self.clumps.push(Clump { x, y, vx: a, vy: b, vol: 0.25, near: true, shed: false });
         }
     }
+
+    /// Де зараз голови чібі: верх силуету в кожному стовпчику. Кого в списку немає, той шапку втрачає.
+    pub fn heads(&mut self, masks: &[Mask]) {
+        let p = self.p;
+        for ch in 0..4 {
+            let Some(m) = masks.iter().find(|m| m.ch == ch) else { self.caps[ch].drop_all(); self.caps[ch].top.fill(None); continue };
+            let (half, size) = ((m.w as f32 / 2.0 / p) as i32, m.h as f32 * 285.0 / 340.0 / p);
+            let n = 2 * half as usize + 1;
+            let x0 = ((m.x as f32 + m.w as f32 / 2.0 + m.lean - self.ox) / p).floor() as i32 - half;
+            let c = &mut self.caps[ch];
+            if c.h.len() != n { *c = Cap { h: vec![0.0; n], top: vec![None; n], max: vec![0.0; n], ..Cap::default() }; }
+            (c.x0, c.lean) = (x0, m.lean);
+            for k in 0..n {
+                let sx = self.ox + ((x0 + k as i32) as f32 + 0.5) * p;
+                c.top[k] = (0..m.h as i32 / 2).find(|j| m.solid(sx, (m.y + j) as f32)).map(|j| (((m.y + j) as f32 - self.oy) / p).floor() as i32);
+            }
+            let Some(high) = c.top.iter().flatten().min().copied() else { continue };
+            for t in &mut c.top { if t.map_or(false, |t| (t - high) as f32 > size * 0.17) { *t = None; } }
+            let (a, b) = (c.top.iter().position(|t| t.is_some()).unwrap(), c.top.iter().rposition(|t| t.is_some()).unwrap());
+            for k in 0..n {
+                let u = (k as f32 - (a + b) as f32 / 2.0) / ((b - a) as f32 / 2.0 + 1.0);
+                c.max[k] = if c.top[k].is_some() { size * 0.15 * (1.0 - u * u).max(0.0).sqrt() } else { 0.0 };
+            }
+            // Голова повернулася: сніг, що опинився повз неї, зсувається до середини.
+            let mid = n / 2;
+            for k in 0..mid { if c.top[k].is_none() { c.h[k + 1] += std::mem::take(&mut c.h[k]); } }
+            for k in (mid + 1..n).rev() { if c.top[k].is_none() { c.h[k - 1] += std::mem::take(&mut c.h[k]); } }
+            for k in 0..n { let over = c.h[k] - c.max[k] * 1.3; if over > 0.0 { c.h[k] -= over; c.loose += over; } }
+        }
+    }
+    pub fn carries(&self, ch: usize) -> bool { self.caps[ch].since > 0.0 }
+    /// Струшує частку k шапки: грудки розлітаються вбоки й лягають там, де впадуть.
+    fn shake(&mut self, ch: usize, k: f32) {
+        let c = &mut self.caps[ch];
+        for h in &mut c.h { let v = *h * k.clamp(0.0, 1.0); *h -= v; c.loose += v; }
+        if k >= 1.0 && c.loose < 0.8 { c.drop_all(); }
+    }
+
     fn shed(&mut self, p: Pile) {
+        let from = self.clumps.len();
+        self.spill(p);
+        for c in &mut self.clumps[from..] { c.shed = true; }
+    }
+    fn spill(&mut self, p: Pile) {
         for (i, v) in p.h.iter().enumerate() { self.clump((p.x0 + i as i32) as f32, p.top as f32 - v * 0.5, 0.0, *v); }
     }
 
@@ -210,8 +286,41 @@ impl Field {
         self.wins.iter().find(|w| x >= w.l && x < w.r && y >= w.t && y < w.b).map_or(false, |w| self.front.contains(&w.id))
     }
 
+    /// Чи над головою якогось чібі цей стовпчик.
+    fn above_head(&self, x: i32, y: i32) -> bool { self.caps.iter().any(|c| c.top_at(x).map_or(false, |t| y <= t)) }
+    /// Ловить грудку головою. Повертає true, якщо вона вся лишилася на шапці.
+    fn catch(&mut self, k: usize, y0: f32) -> bool {
+        let c = &self.clumps[k];
+        let (x, y1, shed) = (c.x.floor() as i32, c.y, c.shed);
+        if c.near || c.vy <= 0.0 { return false; }
+        for ch in 0..4 {
+            let Some(t) = self.caps[ch].top_at(x) else { continue };
+            let s = t as f32 - self.caps[ch].h[(x - self.caps[ch].x0) as usize];
+            if y1 < s || y0 > t as f32 + 2.0 || !shed && self.behind(x, s as i32 - 1) { continue; }
+            let rest = self.caps[ch].add(x, self.clumps[k].vol);
+            if rest < 0.02 { return true; }
+            self.clumps[k].vol = rest;
+        }
+        false
+    }
+
     pub fn step(&mut self, dt: f32) {
         self.time += dt;
+        for ch in 0..4 {
+            let c = &mut self.caps[ch];
+            if c.since > 0.0 { c.since += dt; c.calm += dt; c.relax(); }
+            while self.caps[ch].loose >= 0.8 {
+                let c = &mut self.caps[ch];
+                c.loose -= 0.8;
+                let (k, dir) = ((self.rng.f() * c.top.len() as f32) as usize, c.lean.signum());
+                // Стовпчик поза головою: беремо середину.
+                let k = if c.top[k.min(c.top.len() - 1)].is_some() { k.min(c.top.len() - 1) } else { c.top.len() / 2 };
+                let Some(y) = c.top[k] else { continue };
+                let (x, y) = ((c.x0 + k as i32) as f32, y as f32 - c.h[k]);
+                let (vx, vy) = (dir * self.rng.range(10.0, 75.0) + self.rng.range(-25.0, 25.0), -self.rng.range(15.0, 75.0));
+                self.clumps.push(Clump { x, y, vx, vy, vol: 0.8, near: true, shed: false });
+            }
+        }
         let want = self.want();
         // Перше ввімкнення заповнює весь екран одразу, далі сніжинки летять згори.
         if self.flakes.is_empty() { for _ in 0..want { let y = self.rng.range(0.0, self.h as f32 * 0.9); let f = self.flake(y); self.flakes.push(f); } }
@@ -239,6 +348,8 @@ impl Field {
             c.x += c.vx * dt; c.y += c.vy * dt;
             let (x, y1, down, vol) = (c.x, c.y, c.vy > 0.0, c.vol);
             if x < -8.0 || x > self.w as f32 + 8.0 { self.clumps.swap_remove(k); continue; }
+            if self.catch(k, y0) { self.clumps.swap_remove(k); continue; }
+            let vol = vol.min(self.clumps[k].vol);
             match if down { self.hit(x, y0, y1, None) } else { None } {
                 Some((p, i)) => { self.piles[p].add(i, vol, 1, 1.9); self.clumps.swap_remove(k); }
                 None if y1 > self.h as f32 + 4.0 => { self.clumps.swap_remove(k); }
@@ -250,7 +361,7 @@ impl Field {
             // Лінійно до нуля, скільки б снігу не було.
             let k = ((self.melt - dt) / self.melt).max(0.0);
             self.melt -= dt;
-            for h in self.piles.iter_mut().flat_map(|p| p.h.iter_mut()) { *h *= k; }
+            for h in self.piles.iter_mut().flat_map(|p| p.h.iter_mut()).chain(self.caps.iter_mut().flat_map(|c| c.h.iter_mut())) { *h *= k; }
         }
     }
 
@@ -329,9 +440,30 @@ impl Field {
                 }
             }
         }
+        for ch in 0..4 {
+            if !self.carries(ch) { continue; }
+            let c = &self.caps[ch];
+            // Верх шапки в стовпчику; без снігу: дуже низько, тоді сусід має видимий бік.
+            let line = |i: i32| usize::try_from(i).ok().filter(|&i| i < c.h.len() && c.h[i].round() >= 1.0).and_then(|i| c.top[i].map(|t| t - c.h[i].round() as i32)).unwrap_or(i32::MAX);
+            let mut dots = Vec::new();
+            for i in 0..c.h.len() as i32 {
+                let (s, x) = (line(i), c.x0 + i);
+                if s == i32::MAX { continue; }
+                // Низ шапки заходить на волосся: сніг лежить на голові, а не за нею.
+                let (t, low) = (c.top[i as usize].unwrap() + 1 + (c.h[i as usize] / 3.0).min(2.0) as i32, line(i - 1).max(line(i + 1)));
+                for y in s..=t {
+                    let (sx, sy) = (self.ox + (x as f32 + 0.5) * self.p, self.oy + (y as f32 + 0.5) * self.p);
+                    // Інша чібі поруч: на її обличчя сніг не малюємо.
+                    if masks.iter().any(|m| m.ch != ch && m.solid(sx, sy)) { continue; }
+                    let c = if y == s || y < low { EDGE } else if y - s <= 2 { WHITE } else if y == t { SHADE } else if y - s > (t - s) / 2 && (x + y) & 1 == 0 { MILK2 } else { MILK };
+                    dots.push((x, y, c));
+                }
+            }
+            for (x, y, c) in dots { self.dot(x, y, c); }
+        }
         for k in 0..self.clumps.len() {
             let c = &self.clumps[k];
-            let (x, y, v, far) = (c.x as i32, c.y as i32, c.vol, !c.near);
+            let (x, y, v, far) = (c.x as i32, c.y as i32, c.vol, !(c.near || c.shed && self.above_head(c.x as i32, c.y as i32)));
             if v < 0.6 { self.stamp(x, y, far, &["#"]); } else if v < 3.0 { self.stamp(x, y, far, &["##", "#+"]); } else { self.stamp(x, y, far, &["o#o", "###", "o+o"]); }
         }
         for f in fx {
@@ -371,6 +503,22 @@ const MILK2: u32 = 0xffd9e7fd;
 const PALE: u32 = 0xffdceaff;
 const SHADE: u32 = 0xffb7cdf3;
 const EDGE: u32 = 0xff93b2e8;
+
+/// Чібі зі снігом на голові: стоїть, поки сніг сиплеться, а тоді струшує його.
+pub fn snowed(p: &mut Pet, f: &mut Field, dt: f32) {
+    if !f.carries(p.ch) { return; }
+    let c = &f.caps[p.ch];
+    let big = c.volume() > c.h.len() as f32 * 0.4;
+    let ready = c.since > 5.0 || big && c.calm > 0.7 && c.since > 1.3 + p.ch as f32 * 0.2;
+    match p.act {
+        Act::Idle { .. } | Act::Walk { .. } if ready => { p.lift = 0.0; p.act = Act::Shake { t: 0.0 }; }
+        Act::Walk { .. } if big => { p.lift = 0.0; p.act = Act::Idle { left: 0.5 }; }
+        Act::Idle { left } if big && left < 0.3 => p.act = Act::Idle { left: 0.3 },
+        Act::Shake { t } if t > 0.15 => f.shake(p.ch, if t > 0.85 { 1.0 } else { dt / (0.9 - t) }),
+        Act::Hit { .. } => f.shake(p.ch, dt * 7.0),
+        _ => {}
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -430,7 +578,7 @@ mod tests {
         run(&mut f, &w, 60.0);
         f.set_level(0); f.flakes.clear(); f.clumps.clear();
         let px = vec![255u8; 90 * 90 * 4];
-        let mut at = |on| { f.render(&[], &[Mask { on, x: 600, y: 350, w: 90, h: 90, flip: false, px: &px }]); (f.px[(396 / 3) * f.w + 645 / 3] >> 24, f.px[(396 / 3) * f.w + 750 / 3] >> 24) };
+        let mut at = |on| { f.render(&[], &[Mask { ch: 0, lean: 0.0, on, x: 600, y: 350, w: 90, h: 90, flip: false, px: &px }]); (f.px[(396 / 3) * f.w + 645 / 3] >> 24, f.px[(396 / 3) * f.w + 750 / 3] >> 24) };
         assert_eq!(at(Some(5)), (255, 255)); // своя кучугура закриває ноги
         assert_eq!(at(Some(0)), (0, 255));   // чужа ховається за чібі, але поруч видна
         assert_eq!(at(None), (0, 255));

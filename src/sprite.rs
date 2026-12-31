@@ -61,6 +61,12 @@ fn render(src: &[u8], k: f32, deg: f32, w: usize, h: usize) -> Vec<u8> {
     out
 }
 
+/// На скільки пікселів нахил кадру зсуває голову (вправо: додатне).
+pub fn lean(frame: usize, size: f32, flip: bool) -> f32 {
+    let d = TILT.get(frame).map_or(0.0, |t| t.to_radians().sin() * size * 0.85);
+    if flip { -d } else { d }
+}
+
 pub struct Frames { pub w: usize, pub h: usize, pub ax: f32, pub foot: f32, pub f: Vec<Vec<u8>> }
 
 pub fn frames(ch: usize, size: f32) -> Frames {

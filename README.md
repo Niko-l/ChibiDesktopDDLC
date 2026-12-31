@@ -16,6 +16,7 @@ Coming from ChibiDesktop 1.x? See [Updating](#updating-from-1x). Version 1.2.0, 
 
 - **Snow** falls over the screen and piles up on windows and the taskbar. Drag a window and its snow slides and crumbles; close it and the snow falls down.
 - **The window you work in stays clear:** snow falls behind the active window and only settles on its top edge.
+- **Snow on their heads:** close, minimize or shake a snowy window above a chibi and the snow lands on her head. The pile grows while it falls, then she shakes it off. Works in taskbar and windows mode.
 - **Snowball fight:** a 60-second round with a scoreboard and a saved record. Start it from the tray menu.
 - **Snowballs on their own:** when there is snow, the chibis throw one at each other now and then. Can be turned off.
 - **Snowfall:** off, light, steady or heavy. **Clear snow** melts everything that has piled up.

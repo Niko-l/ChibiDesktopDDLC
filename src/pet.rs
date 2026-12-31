@@ -42,6 +42,8 @@ pub enum Act {
     Make { t: f32 },
     Throw { t: f32 },
     Hit { t: f32, dir: f32 },
+    /// Струшує сніг із голови.
+    Shake { t: f32 },
     /// Чібі тримають мишкою; координати задає курсор.
     Drag,
     /// Виїжджає за край екрана (dir: -1 ліворуч, 1 праворуч).
@@ -195,6 +197,11 @@ impl Pet {
                 self.lift = self.size * 0.5 * p * (1.0 - p);
                 self.frame = if (dir > 0.0) != self.flip { 4 } else { 0 };
                 if p < 1.0 { self.act = Act::Hit { t: t + dt, dir }; } else { self.rest(r); }
+            }
+            Act::Shake { t } => {
+                self.lift = 0.0;
+                self.frame = (2.0 + (t * 34.0).sin() * 2.4).round().clamp(0.0, 4.0) as usize;
+                if t > 1.0 { self.rest(r); } else { self.act = Act::Shake { t: t + dt }; }
             }
             Act::Drag | Act::Exit { .. } => {}
             Act::Fall { v } => {
